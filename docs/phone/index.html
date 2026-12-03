@@ -248,10 +248,12 @@ function pairing(key, topic) {
     el("p", { class: "reason" }, "Your fingerprint creates a passkey that only this phone holds. The laptop will ask you to confirm."),
     btn, err));
 }
+let pairingShown = false;   // the code stays on screen until Done: you compare it with the laptop
 function paired(code) {
+  pairingShown = true;
   const sub = el("a", { class: "btn primary block", href: `ntfy://ntfy.sh/${cfg.topic}` }, svg(ICON.link, 18), "Subscribe in ntfy");
   const finish = el("button", { class: "btn block" }, "Done");
-  finish.onclick = () => { render(); listen(); };
+  finish.onclick = () => { pairingShown = false; render(); listen(); };
   screen(el("div", { class: "card" },
     el("div", { class: "who" }, "Almost there"),
     code ? el("div", { class: "pair-code" }, el("div", { class: "sub" }, "Pairing code"), el("div", { class: "code" }, code)) : null,
@@ -335,6 +337,7 @@ function card(r) {
     note, el("div", { class: "row" }, no, yes), err);
 }
 function render() {
+  if (pairingShown) return;
   if (!cfg || !cfg.cred) return screen(empty("shield", "This phone isn't paired",
     "Run dvarapala --pair-phone on your laptop and scan the code."));
   const now = Date.now();
