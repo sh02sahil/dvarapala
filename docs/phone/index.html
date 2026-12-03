@@ -3,11 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://ntfy.sh; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://ntfy.sh; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <title>dvarapala</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <!-- Approve dvarapala requests from your phone. Holds no secrets: pairing
      (the QR from `dvarapala --pair-phone`) puts your key and ntfy topic in
      this browser's storage; requests arrive end-to-end encrypted through
@@ -345,7 +348,9 @@ async function take(m) {
 async function load() {
   try {
     const r = await fetch(`${NTFY}/${cfg.topic}-q/json?poll=1&since=15m`);
+    if (!r.ok) throw new Error(`ntfy said ${r.status}`);
     for (const line of (await r.text()).split("\n")) if (line) await take(JSON.parse(line));
+    live(true);
     render();
   } catch (e) { live(false); screen(empty("shield", "Can't reach ntfy", "Check your connection, then reopen this page.")); }
 }
@@ -355,7 +360,8 @@ function listen() {
   load();
   es = new EventSource(`${NTFY}/${cfg.topic}-q/sse`);
   es.onopen = () => live(true);
-  es.onerror = () => live(false);
+  es.addEventListener("keepalive", () => live(true));   // ntfy sends one every 45 s
+  es.onerror = () => { if (es.readyState === EventSource.CLOSED) { es = null; live(false); } };
   es.onmessage = async e => { try { await take(JSON.parse(e.data)); render(); } catch (x) {} };
 }
 
@@ -364,7 +370,10 @@ if (location.hash.startsWith("#pair=")) {
   history.replaceState(null, "", location.pathname);   // the key leaves the address bar
   if (key && /^dvp-[\w-]+$/.test(topic || "")) pairing(key, topic); else render();
 } else { render(); listen(); }
-document.addEventListener("visibilitychange", () => { if (!document.hidden && cfg && cfg.cred) load(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !cfg || !cfg.cred) return;
+  if (!es) listen(); else load();   // a phone drops the stream in the background: reconnect
+});
 setInterval(() => cfg && cfg.cred && render(), 60000);   // drop expired requests
 </script>
 </body>
