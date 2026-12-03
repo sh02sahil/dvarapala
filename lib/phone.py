@@ -166,7 +166,9 @@ class Phone:
             return
         self.closed = True
         body = seal(self.cfg["key"], json.dumps({"t": "done", "id": self.id}).encode(), TO_PHONE)
-        threading.Thread(target=lambda: _quiet(publish, f"{self.cfg['topic']}-q", body), daemon=True).start()
+        # Not a daemon: the window exits right after the run, and Python waits
+        # for this one, so the phone really hears the request is done.
+        threading.Thread(target=lambda: _quiet(publish, f"{self.cfg['topic']}-q", body)).start()
 
 
 def _quiet(fn, *a):

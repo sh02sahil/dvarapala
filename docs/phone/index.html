@@ -126,7 +126,17 @@ const enc = new TextEncoder(), dec = new TextDecoder();
 const app = document.getElementById("app"), statusPill = document.getElementById("status");
 let cfg = null;
 try { cfg = JSON.parse(localStorage.getItem("dvarapala")); } catch (e) {}
-const answered = new Set(), reqs = new Map(), done = new Set(), cards = new Map();
+const reqs = new Map(), done = new Set(), cards = new Map();
+// Answered requests, remembered across reloads until they expire: {id: exp}.
+const answered = {
+  load() { try { return JSON.parse(localStorage.getItem("dvarapala-answered")) || {}; } catch (e) { return {}; } },
+  has(id) { return id in this.load(); },
+  add(id, exp) {
+    const now = Date.now() / 1000, m = Object.fromEntries(Object.entries(this.load()).filter(([, e]) => e > now));
+    m[id] = exp;
+    try { localStorage.setItem("dvarapala-answered", JSON.stringify(m)); } catch (e) {}
+  },
+};
 // Same set as lib/rules.py HIDDEN: text that can look different from what runs.
 const HIDDEN = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{E0000}-\u{E007F}]/u;
 const str = v => typeof v === "string";
@@ -262,7 +272,8 @@ function card(r) {
   const note = el("textarea", { placeholder: "Note for the AI (optional)", maxLength: 2000 });
   const err = el("p", { class: "err" });
   const yes = el("button", { class: "btn primary" }), no = el("button", { class: "btn" }, "Reject");
-  const until = new Date(r.exp * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const hm = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const asked = Number.isInteger(r.t) ? r.t : r.exp - 600;   // older requests carry only exp (10 min after)
   const boxes = r.commands.map(() => el("input", { type: "checkbox", checked: true }));
   const counter = el("span", {});
   const toggleAll = el("button", { class: "link", type: "button" });
@@ -306,7 +317,7 @@ function card(r) {
                       sig: b64e(a.response.signature) };
       }
       await post(`${cfg.topic}-a`, await seal(msg, A));
-      answered.add(r.id); render();
+      answered.add(r.id, r.exp); render();
       toast(approve ? "Approved: running on your laptop" : "Rejected");
     } catch (e) { no.disabled = false; sync(); err.textContent = String(e.message || e); }
   };
@@ -316,7 +327,8 @@ function card(r) {
       el("div", { class: "avatar" }, (r.requester || "A").trim().charAt(0).toUpperCase()),
       el("div", { style: "min-width:0" },
         el("div", { class: "who" }, r.requester || "An AI agent"),
-        el("div", { class: "sub" }, `wants to run ${summary(r.commands)} · until ${until}`))),
+        el("div", { class: "sub" }, `wants to run ${summary(r.commands)}`),
+        el("div", { class: "sub" }, `Asked at ${hm(asked)} · open until ${hm(r.exp)}`))),
     r.reason ? el("p", { class: "reason" }, r.reason) : null,
     el("div", { class: "list" }, ...rows),
     r.commands.length > 1 ? el("div", { class: "count" }, counter, toggleAll) : null,

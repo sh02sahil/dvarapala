@@ -336,7 +336,7 @@ class ApprovalWindow(Adw.Window):
         # And from your own phone, anywhere, through ntfy (lib/phone.py). The
         # phone signs exactly this text; the root side runs only what it says.
         self.signed = json.dumps({"v": 1, "id": req.id, "requester": req.requester, "reason": req.reason,
-                                  "exp": int(time.time()) + EXPIRES_AFTER,
+                                  "t": int(time.time()), "exp": int(time.time()) + EXPIRES_AFTER,
                                   "commands": [{"cmd": c, "why": w, "as": who, "cwd": cwd}
                                                for c, w, who, cwd in req.commands]}, separators=(",", ":"))
         self.phone_proof = None
