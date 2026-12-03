@@ -23,6 +23,7 @@ import ctypes
 import json
 import os
 import pwd
+import socket
 import subprocess
 import sys
 import threading
@@ -79,6 +80,13 @@ def _load(name):
 
 remote = _load("remote")
 userrun = _load("userrun")
+rules = _load("rules")
+try:
+    phone = _load("phone")
+    phoneroot = _load("phoneroot")   # its fingerprint check, run here too
+except ImportError:   # python3-cryptography missing: no phone, the window still works
+    phone = phoneroot = None
+PHONE_SOCK = "/run/dvarapala-phone.sock"
 
 
 def harden():
@@ -181,7 +189,7 @@ class Notifier:
 
 def write_json_atomic(path, obj):
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(obj, f)
     os.replace(tmp, path)
@@ -191,14 +199,20 @@ class Request:
     def __init__(self, path):
         with open(path) as f:
             data = json.load(f)
-        self.id = str(data["id"])[:64]
-        self.requester = str(data.get("requester") or "An AI agent")[:80]
-        self.reason = str(data.get("reason") or "")[:2000]
+        # Checked again here, not only by the CLI: request.json is a file the
+        # agent's own user can write, and what this window shows must be what
+        # runs (no hidden or reordering characters, no unknown 'as').
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str) \
+                or not rules.SAFE_ID.fullmatch(data["id"]):
+            raise rules.BadRequest("bad request id")
+        clean = rules.validate({k: data[k] for k in ("requester", "reason", "commands") if k in data})
+        self.id = data["id"]
+        self.requester = clean["requester"] or "An AI agent"
+        self.reason = clean["reason"]
         home = pwd.getpwuid(os.getuid()).pw_dir
-        # (cmd, why, "root"|"user", cwd): anything but "user" runs as root.
-        self.commands = [(str(c["cmd"]), str(c.get("why") or ""), "user" if c.get("as") == "user" else "root",
-                          str(c.get("cwd") or home) if c.get("as") == "user" else "/")
-                         for c in data["commands"]][:50]
+        # (cmd, why, "root"|"user", cwd)
+        self.commands = [(c["cmd"], c["why"], c["as"], c.get("cwd", home) if c["as"] == "user" else "/")
+                         for c in clean["commands"]]
         self.root = [i for i, c in enumerate(self.commands) if c[2] == "root"]
 
 
@@ -319,6 +333,16 @@ class ApprovalWindow(Adw.Window):
              "commands": [{"cmd": c, "why": w, "as": who, **({"cwd": cwd} if who == "user" else {})}
                           for c, w, who, cwd in req.commands]},
             lambda answer: GLib.idle_add(self.remote_answer, answer), root=req.root)
+        # And from your own phone, anywhere, through ntfy (lib/phone.py). The
+        # phone signs exactly this text; the root side runs only what it says.
+        self.signed = json.dumps({"v": 1, "id": req.id, "requester": req.requester, "reason": req.reason,
+                                  "exp": int(time.time()) + EXPIRES_AFTER,
+                                  "commands": [{"cmd": c, "why": w, "as": who, "cwd": cwd}
+                                               for c, w, who, cwd in req.commands]}, separators=(",", ":"))
+        self.phone_proof = None
+        self.phone_allow = []
+        self.phone = phone.Phone.start(self.signed, req.id, len(req.commands),
+                                       lambda a: GLib.idle_add(self.phone_answer, a)) if phone else None
         self.countdown = Gtk.Label(justify=Gtk.Justification.CENTER)
         self.countdown.add_css_class("caption")
         self.countdown.add_css_class("dim-label")
@@ -462,7 +486,7 @@ class ApprovalWindow(Adw.Window):
         if left <= 0:
             self.finish_denied("timeout", f"No answer within {EXPIRES_AFTER // 60} minutes.")
             return False
-        phone = " · also on your phone" if self.remote.connected else ""
+        phone = " · also on your phone" if self.remote.connected or (self.phone and self.phone.cfg) else ""
         self.countdown.set_label(f"Expires in {left // 60}:{left % 60:02d}, then counts as denied{phone}")
         return True
 
@@ -521,6 +545,34 @@ class ApprovalWindow(Adw.Window):
         self.on_run()
         return False
 
+    def phone_answer(self, answer):
+        """From the phone page: your note, and on approve the commands you
+        ticked there plus the fingerprint signature over them, which stands in
+        for the password (phoneroot.py checks it)."""
+        if self.done or self.running:
+            return False
+        if answer["approve"]:
+            # The transport key is in a file the agent's user can read, so a
+            # well-formed answer proves nothing by itself: only your
+            # fingerprint's signature over this request and these ticks does.
+            try:
+                with open(phoneroot.CONFIG) as f:
+                    cfg = json.load(f)
+                phoneroot.check_assertion(cfg, self.signed, answer["proof"], answer["allow"], int(time.time()))
+            except (OSError, ValueError, KeyError, TypeError, phoneroot.Reject) as e:
+                journal(f"ignored a phone approval that failed the fingerprint check: {e}")
+                return False
+        self.note.set_text(answer["note"])
+        if not answer["approve"]:
+            self.finish_denied("denied", "Denied on the phone.")
+            return False
+        self.phone_proof = answer["proof"]
+        self.phone_allow = answer["allow"]
+        for i, check in enumerate(self.checks):
+            check.set_active(i in answer["allow"])
+        self.on_run()
+        return False
+
     # ---- running ---------------------------------------------------------
     def on_run(self):
         if self.denying:
@@ -529,7 +581,7 @@ class ApprovalWindow(Adw.Window):
         if self.running or self.done or not self.selected():
             return
         pw = self.password.get_text()
-        if self.needs_password() and not pw:
+        if self.needs_password() and not pw and not self.phone_proof:
             self.password.grab_focus()
             return
         self.running = True
@@ -540,7 +592,7 @@ class ApprovalWindow(Adw.Window):
             w.set_sensitive(False)
         self.run_btn.set_sensitive(False)
         self.error.set_visible(False)
-        if not self.needs_password():
+        if not self.needs_password() or self.phone_proof:
             self.password.set_text("")
             self.start_run(None)
             return
@@ -590,6 +642,8 @@ class ApprovalWindow(Adw.Window):
         journal(f"approved {len(chosen)} of {len(self.req.commands)}; running")
         self.remote.send({"t": "done", "status": "approved"})
         self.remote.close()
+        if self.phone:
+            self.phone.close()
         threading.Thread(target=self.run_all, args=(pw, chosen), daemon=True).start()
 
     def run_all(self, pw, chosen):
@@ -643,6 +697,8 @@ class ApprovalWindow(Adw.Window):
                    "commands": [self.req.commands[i][0] for i in idxs],
                    "stop_on_failure": True, "timeout": 1800}
         ok, finished = True, False
+        if self.phone_proof:
+            return self.run_root_phone(idxs)
         try:
             p = subprocess.Popen([SUDO, "-S", "-k", "-p", "", "--", "/usr/bin/python3", "-I", RUNNER],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -666,6 +722,35 @@ class ApprovalWindow(Adw.Window):
         if not finished:
             # The runner died before "finished" (sudo refused, python error...)
             return False, f"The root runner exited with {p.returncode}: {err[-500:]}"
+        return ok, None
+
+    def run_root_phone(self, idxs):
+        """run_root with the phone's signature instead of sudo: phoneroot.py
+        checks it and streams the runner's events back."""
+        ok, finished = True, False
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(PHONE_SOCK)
+                s.sendall((json.dumps({"req": self.signed, "allow": self.phone_allow, "proof": self.phone_proof,
+                                       "idx": idxs}) + "\n").encode())
+                s.shutdown(socket.SHUT_WR)
+                for line in s.makefile("rb"):
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("event") == "error":
+                        return False, ev.get("message") or "The phone approval was refused."
+                    if ev.get("event") == "finished":
+                        finished = True
+                    elif ev.get("event") in ("start", "done", "skipped"):
+                        if ev.get("event") == "done" and ev.get("exit_code") != 0:
+                            ok = False
+                        GLib.idle_add(self.on_event, ev, idxs[ev["index"]])
+        except OSError as e:
+            return False, f"Couldn't reach the phone approval service ({PHONE_SOCK}): {e}"
+        if not finished:
+            return False, "The phone approval service stopped before the commands finished."
         return ok, None
 
     def on_event(self, ev, i):
@@ -697,6 +782,8 @@ class ApprovalWindow(Adw.Window):
         self.notifier.close()
         self.remote.send({"t": "done", "status": status})
         self.remote.close()
+        if self.phone:
+            self.phone.close()
         message, extra = feedback_fields(self.note.get_text(), message)
         journal(f"{status}: {message}")
         for r in self.results:

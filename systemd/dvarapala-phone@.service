@@ -1,0 +1,11 @@
+[Unit]
+Description=dvarapala phone approval check
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/dvarapala/phoneroot.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=dvarapala-phone
+StateDirectory=dvarapala
+StateDirectoryMode=0700

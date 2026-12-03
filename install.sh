@@ -12,6 +12,13 @@
 #   /usr/local/lib/dvarapala/dialog.py       the approval window (GTK 4)
 #   /usr/local/lib/dvarapala/remote.py       answering from the phone, through ekatva
 #   /usr/local/lib/dvarapala/runner.py       runs the approved commands as root
+#   /usr/local/lib/dvarapala/rules.py        the request rules (CLI, window and root check)
+#   /usr/local/lib/dvarapala/{phone,pair,phoneroot}.py
+#                                          approving from your phone, anywhere (ntfy,
+#                                          end-to-end encrypted, fingerprint passkey)
+#   /etc/systemd/system/dvarapala-phone.socket, dvarapala-phone@.service
+#                                          the root check for phone approvals,
+#                                          started only when one arrives
 #   /usr/local/lib/dvarapala/userrun.py      runs the approved commands as you
 #   /usr/local/lib/dvarapala/{config,data}/  empty XDG dirs for the window, so
 #                                          your GTK CSS can't restyle it
@@ -25,6 +32,10 @@ lib=/usr/local/lib/dvarapala
 mode=${1:-install}
 
 if [ "$mode" = "--uninstall" ]; then
+  sudo systemctl disable --now dvarapala-phone.socket 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/dvarapala-phone.socket /etc/systemd/system/dvarapala-phone@.service
+  sudo rm -rf /etc/dvarapala /var/lib/dvarapala
+  sudo systemctl daemon-reload
   sudo rm -rf /usr/local/bin/dvarapala "$lib"
   for old in anumati vayu-elevate; do [ -L "/usr/local/bin/$old" ] && sudo rm -f "/usr/local/bin/$old"; done
   # Only our stand-in: never a sudo something else put there.
@@ -41,7 +52,7 @@ differs() { n=$((n + 1)); if $check; then echo "differs: $1"; fi; }
 # Dependencies: Arch and Debian/Ubuntu package names; others, see the README.
 if command -v pacman >/dev/null; then
   missing=()
-  for p in python python-gobject gtk4 libadwaita libnotify sudo; do
+  for p in python python-gobject gtk4 libadwaita libnotify sudo python-cryptography qrencode; do
     pacman -Q "$p" >/dev/null 2>&1 || missing+=("$p")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -50,7 +61,7 @@ if command -v pacman >/dev/null; then
   fi
 elif command -v apt-get >/dev/null; then
   missing=()
-  for p in python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libnotify-bin sudo; do
+  for p in python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libnotify-bin sudo python3-cryptography qrencode; do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -71,6 +82,10 @@ files=(
   "lib/remote.py:$lib/remote.py"
   "lib/runner.py:$lib/runner.py"
   "lib/userrun.py:$lib/userrun.py"
+  "lib/rules.py:$lib/rules.py"
+  "lib/phone.py:$lib/phone.py"
+  "lib/pair.py:$lib/pair.py"
+  "lib/phoneroot.py:$lib/phoneroot.py"
 )
 # Modules older versions installed and this one no longer uses (the Vyom
 # theme and vim keys, before the window became stock Adwaita: ADR 13).
@@ -92,6 +107,19 @@ for d in "$lib" "$lib/config" "$lib/data"; do
   differs "$d (root-owned directory)"
   $check || sudo install -d -m755 -o root -g root "$d"
 done
+
+# The root check for phone approvals: socket-activated, idle until one arrives.
+units_changed=false
+for u in dvarapala-phone.socket dvarapala-phone@.service; do
+  if cmp -s "$here/systemd/$u" "/etc/systemd/system/$u" 2>/dev/null; then continue; fi
+  differs "/etc/systemd/system/$u"
+  $check || sudo install -Dm644 -o root -g root "$here/systemd/$u" "/etc/systemd/system/$u"
+  units_changed=true
+done
+if ! $check && { $units_changed || ! systemctl is-active --quiet dvarapala-phone.socket; }; then
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now dvarapala-phone.socket
+fi
 
 # The old names: root-owned links, so agents and notes that still say
 # anumati or vayu-elevate keep working. The old installs' files go.

@@ -54,13 +54,25 @@ import uuid
 
 DIALOG = "/usr/local/lib/dvarapala/dialog.py"
 LIB = "/usr/local/lib/dvarapala"
-VERSION = "1.10.1"
+VERSION = "1.11.0"
 
-MAX_COMMANDS, MAX_CMD, MAX_WHY, MAX_REASON, MAX_REQUESTER, MAX_CWD = 50, 8000, 500, 2000, 80, 1024
-AS = ("root", "user")
-# Characters that can make displayed text differ from what runs: C0/C1
-# controls (except tab/newline), bidi overrides and isolates, zero-width.
-HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁩﻿]")
+def _rules():
+    """lib/rules.py: /usr/local/lib/dvarapala/ when installed, ../lib/ in a checkout."""
+    import importlib.util
+    here = os.path.dirname(os.path.realpath(__file__))
+    for path in (os.path.join(here, "../lib/dvarapala/rules.py"), os.path.join(here, "../lib/rules.py")):
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("dvarapala_rules", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise SystemExit("dvarapala: rules.py is missing; reinstall")
+
+
+_r = _rules()
+MAX_COMMANDS, MAX_CMD, MAX_WHY, MAX_REASON, MAX_REQUESTER, MAX_CWD = (
+    _r.MAX_COMMANDS, _r.MAX_CMD, _r.MAX_WHY, _r.MAX_REASON, _r.MAX_REQUESTER, _r.MAX_CWD)
+AS, HIDDEN, BadRequest, validate = _r.AS, _r.HIDDEN, _r.BadRequest, _r.validate
 
 SCHEMA = {
     "request": {
@@ -110,52 +122,6 @@ SCHEMA = {
 }
 
 
-class BadRequest(Exception):
-    pass
-
-
-def validate(req):
-    if not isinstance(req, dict):
-        raise BadRequest("the request must be a JSON object")
-    cmds = req.get("commands")
-    if not isinstance(cmds, list) or not cmds:
-        raise BadRequest("'commands' must be a non-empty list")
-    if len(cmds) > MAX_COMMANDS:
-        raise BadRequest(f"at most {MAX_COMMANDS} commands per request")
-    clean = []
-    for i, c in enumerate(cmds):
-        if not isinstance(c, dict) or not isinstance(c.get("cmd"), str) or not c["cmd"].strip():
-            raise BadRequest(f"commands[{i}] needs a non-empty 'cmd' string")
-        if not isinstance(c.get("why"), str) or not c["why"].strip():
-            raise BadRequest(f"commands[{i}] needs a 'why': the user decides from it")
-        if len(c["cmd"]) > MAX_CMD or len(c["why"]) > MAX_WHY:
-            raise BadRequest(f"commands[{i}] is too long (cmd {MAX_CMD}, why {MAX_WHY} chars)")
-        for field in ("cmd", "why"):
-            if HIDDEN.search(c[field]):
-                raise BadRequest(f"commands[{i}].{field} contains control or invisible characters")
-        who = c.get("as", "root")
-        if who not in AS:
-            raise BadRequest(f"commands[{i}].as must be 'root' or 'user'")
-        item = {"cmd": c["cmd"], "why": c["why"].strip(), "as": who}
-        cwd = c.get("cwd")
-        if cwd is not None:
-            if who == "root":
-                raise BadRequest(f"commands[{i}]: root commands always run from /, drop 'cwd'")
-            if not isinstance(cwd, str) or not cwd.startswith("/") or len(cwd) > MAX_CWD:
-                raise BadRequest(f"commands[{i}].cwd must be an absolute path")
-            if HIDDEN.search(cwd):
-                raise BadRequest(f"commands[{i}].cwd contains control or invisible characters")
-            item["cwd"] = os.path.normpath(cwd)
-        clean.append(item)
-    out = {"commands": clean}
-    for field, limit in (("requester", MAX_REQUESTER), ("reason", MAX_REASON)):
-        v = req.get(field, "")
-        if not isinstance(v, str) or len(v) > limit:
-            raise BadRequest(f"'{field}' must be a string of at most {limit} chars")
-        if HIDDEN.search(v.replace("\n", " ")):
-            raise BadRequest(f"'{field}' contains control or invisible characters")
-        out[field] = v.strip()
-    return out
 
 
 def session_env():
@@ -342,7 +308,11 @@ def main():
     ap.add_argument("--requester", default=None, help="who is asking (shown to the user)")
     ap.add_argument("--schema", action="store_true", help="print the request/result JSON Schema")
     ap.add_argument("--mcp", action="store_true", help="serve MCP on stdio")
+    ap.add_argument("--pair-phone", action="store_true",
+                    help="pair your phone to approve from anywhere (first argument; see lib/pair.py)")
     ap.add_argument("--version", action="version", version=VERSION)
+    if sys.argv[1:2] == ["--pair-phone"]:   # its own options; see lib/pair.py
+        os.execv("/usr/bin/python3", ["python3", "-I", "/usr/local/lib/dvarapala/pair.py", *sys.argv[2:]])
     a = ap.parse_args()
     if a.schema:
         print(json.dumps(SCHEMA, indent=2))

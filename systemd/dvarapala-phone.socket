@@ -1,0 +1,13 @@
+# Phone approvals (lib/phoneroot.py). Started per connection, nothing runs
+# in between. Anyone may connect: what runs needs your fingerprint signature.
+[Unit]
+Description=dvarapala phone approvals
+
+[Socket]
+ListenStream=/run/dvarapala-phone.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

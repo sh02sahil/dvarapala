@@ -2,6 +2,34 @@
 
 Newest first. Releases are tags (`vX.Y.Z`) with `VERSION` in `bin/dvarapala`.
 
+## v1.11.0 -- 2026-12-04
+
+- **Approve from your phone, anywhere.** `dvarapala --pair-phone` pairs a
+  phone by QR code. Requests reach it through ntfy, end-to-end encrypted
+  (AES-256-GCM, a fresh key per message). The phone page (`docs/phone/`)
+  shows who is asking, why, and every command with a tickbox, and takes a
+  note for the agent. Approving signs the exact request and your ticks with a
+  fingerprint passkey. The window and the root side
+  (`lib/phoneroot.py`, socket-activated, idle until used) both check that
+  signature, and root runs only the ticked commands, each at most once,
+  within 15 minutes. The laptop window still works as before, and whichever
+  you answer first wins.
+- **Security audit (run-1) fixed before release.** All five confirmed findings
+  are fixed, with regression tests:
+  - The window acted on phone approvals for "as you" commands without
+    checking the fingerprint signature.
+  - Pairing put its secret in the QR program's argv. Enrollment showed nothing
+    to compare: now both devices show a pairing code.
+  - The window didn't re-check `request.json`, so hidden or right-to-left
+    characters could make a command look different from what runs. The rules
+    now live in `lib/rules.py`, which the CLI, the window and the root check
+    all use, and they also catch line separators, the Arabic letter mark and
+    tag characters.
+  - The laptop followed any attachment URL in a broker message.
+  - A connection opened before re-pairing kept trusting the old phone.
+- The record of used approvals is written atomically, and if it is ever
+  unreadable the root check refuses rather than forgetting what ran.
+
 ## v1.10.1 -- 2026-11-23
 
 - **The sudo stand-in also catches agents outside a sandbox.** With no
