@@ -172,6 +172,14 @@ def peer_uid(fd=0):
 def error(msg):
     sys.stdout.write(json.dumps({"event": "error", "message": f"Phone approval refused: {msg}"}) + "\n")
     sys.stdout.flush()
+    # Unread input at exit makes the kernel reset the connection, which would
+    # throw this reply away; drain what has arrived (never wait for more).
+    try:
+        os.set_blocking(0, False)
+        while os.read(0, 65536):
+            pass
+    except OSError:
+        pass
     print(f"dvarapala-phone: refused: {msg}", file=sys.stderr)
     return 1
 
